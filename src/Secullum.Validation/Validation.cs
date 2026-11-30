@@ -227,7 +227,20 @@ namespace Secullum.Validation
                 return this;
             }
 
-            return IsUnique(expression, propValue);
+            var normalizedValue = NormalizeValue(expression, propValue);
+
+            // Texto vazio após a normalização (ex.: só espaços) nunca é comparado, assim como um texto vazio
+            if (string.IsNullOrEmpty(normalizedValue))
+            {
+                return this;
+            }
+
+            if (normalizedValue == propValue)
+            {
+                return IsUnique(expression, propValue);
+            }
+
+            return IsUnique(expression, normalizedValue, propValue);
         }
 
         public Validation<T> IsUnique(Expression<Func<T, int>> expression)
@@ -258,7 +271,21 @@ namespace Secullum.Validation
             return IsUnique(expression, propValue);
         }
 
-        private Validation<T> IsUnique(LambdaExpression expression, object propValue)
+        // Quando o DbContext implementa o IValidationValueNormalizer, o texto é normalizado da mesma forma que será gravado.
+        // Só os membros diretos do alvo (x => x.Prop) são normalizados.
+        private string NormalizeValue(Expression<Func<T, string>> expression, string value)
+        {
+            var memberExpression = (MemberExpression)expression.Body;
+
+            if (dbContext is not IValidationValueNormalizer normalizer || memberExpression.Expression != expression.Parameters[0])
+            {
+                return value;
+            }
+
+            return normalizer.Normalize(typeof(T), memberExpression.Member, value) ?? value;
+        }
+
+        private Validation<T> IsUnique(LambdaExpression expression, object propValue, string alternativeValue = null)
         {
             if (dbContext == null)
             {
@@ -269,10 +296,19 @@ namespace Secullum.Validation
             var idValue = idProp.GetValue(target);
 
             // x.Name == "fernando"
-            var equalExpression = Expression.Equal(
+            Expression equalExpression = Expression.Equal(
                 expression.Body,
                 Expression.Constant(propValue)
             );
+
+            // x.Name == "fernando" || x.Name == " fernando "
+            if (alternativeValue != null)
+            {
+                equalExpression = Expression.OrElse(
+                    equalExpression,
+                    Expression.Equal(expression.Body, Expression.Constant(alternativeValue))
+                );
+            }
 
             // x.Id != 1
             var idNotEqualExpression = Expression.NotEqual(
